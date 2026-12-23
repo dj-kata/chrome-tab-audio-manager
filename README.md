@@ -66,3 +66,9 @@ From the repository root, run `node --test` with recent Node.js (tested on 24) a
 ### API references
 
 [Tab capture and Chrome 116 stream IDs](https://developer.chrome.com/docs/extensions/reference/api/tabCapture) · [Offscreen lifetime](https://developer.chrome.com/docs/extensions/reference/api/offscreen) · [Session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) · [Web Audio output and microphone permission](https://developer.chrome.com/blog/audiocontext-setsinkid) · [Output picker and transient activation](https://www.w3.org/TR/audio-output/)
+
+### GitHub Actions
+
+[Test and package](https://github.com/dj-kata/chrome-tab-audio-manager/actions/workflows/package.yml) runs on pull requests, pushes to main, manual runs and v-prefixed tag pushes. Open a successful run and download `tab-audio-router-<version>.zip` from **Artifacts**. This is the extension ZIP itself. Extract it for Load unpacked or upload it directly to the Chrome Web Store.
+
+Only pushing a new tag matching the manifest version (for example `v1.0.0`) publishes a GitHub Release with the tested ZIP. Manual runs never publish. Chrome Web Store submission remains manual.

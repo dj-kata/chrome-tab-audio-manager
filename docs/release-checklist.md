@@ -21,3 +21,10 @@
 - [ ] 次回は同じアイテムでバージョンを上げ、変更権限・申告・ポリシー・画像を見直し、更新前後のテスト、ZIP差し替え、再審査、公開を実施
 
 [公式公開手順](https://developer.chrome.com/docs/webstore/publish)
+
+## GitHub Actions での配布
+
+- [ ] マージ後、Actions → Test and package で対象の main のコミットを確認。再生成は Run workflow から main を選ぶ。
+- [ ] 成功した実行の Artifacts から tab-audio-router-1.0.0.zip を取得。二重ZIPではないため、そのまま展開して M21 を実施。
+- [ ] **GitHub Release を公開するときだけ**、確認したコミットに manifest.json の版と一致するタグを付けて push する。例として 1.0.0 なら `git tag v1.0.0 <確認済みのコミットSHA>` の後に `git push origin v1.0.0` を実行する。
+- [ ] タグの実行でテストが成功し、Release に配布ZIPが添付されたことを確認。版が一致しない場合は公開されない。Chrome Web Store には添付された拡張用ZIPを手動で提出する。Source code (zip) は使用しない。
