@@ -69,8 +69,8 @@ async function init() {
   try {
     currentTab = await getCurrentTab();
     ui.tabTitle.textContent = currentTab.title || "Current tab";
-    await refreshDevices();
     await syncState(true);
+    refreshDevices().catch(error => console.debug("Device refresh failed", error.name));
   } catch (error) {
     showStatus(normalizeError(error), "error");
   } finally {
@@ -215,18 +215,6 @@ async function refreshDevices() {
   const listed = await listDevicesInPopup();
   for (const device of listed) {
     upsertDevice(device);
-  }
-
-  try {
-    const response = await sendMessage({ type: "LIST_OUTPUT_DEVICES" });
-    if (response.ok) {
-      mergeSupport(response.support);
-      for (const device of response.devices || []) {
-        upsertDevice(device);
-      }
-    }
-  } catch (error) {
-    console.debug("Offscreen device listing unavailable", error.name);
   }
 
   renderDeviceOptions(ui.outputSelect.value || "default");

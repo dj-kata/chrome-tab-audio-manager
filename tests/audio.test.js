@@ -37,7 +37,7 @@ function setup() {
       this.sinkId=id;
     }
   }
-  const box = vm.createContext({AudioContext,navigator:{mediaDevices},AbortController,clearTimeout,
+  const box = vm.createContext({DOMException,AudioContext,navigator:{mediaDevices},AbortController,clearTimeout,
     setTimeout:(fn,ms)=>setTimeout(fn,ms/100),chrome:{runtime:{onMessage:{addListener(){}},sendMessage:async()=>{}}}});
   vm.runInContext(fs.readFileSync('offscreen.js','utf8'),box);
   const send = (type,tabId=1,data={})=>box.handleMessage({type,tabId,settings,...data});
@@ -149,3 +149,28 @@ for(const action of ['STOP_CAPTURE','TAB_CLOSED','SET_OUTPUT_DEVICE']){
     }
   });
 }
+
+test('a late sink change cannot retarget the audible graph',async()=>{
+  const {contexts,state,send}=await started();
+  let finish;
+  contexts[0].setSinkId=()=>new Promise(resolve=>{finish=resolve});
+  await send('SET_OUTPUT_DEVICE',1,{outputDeviceId:'default'});
+  await send('SET_OUTPUT_DEVICE',1,{outputDeviceId:'bt'});
+  assert.equal(contexts[0].state,'closed');
+  finish();
+  await tick();
+  assert.equal(contexts.length,2);
+  assert.equal(state().appliedOutputDeviceId,'bt');
+});
+
+test('a timed out capture releases the late stream',async()=>{
+  const {mediaDevices,send,state,tracks}=setup();
+  const open=mediaDevices.getUserMedia;
+  let finish;
+  mediaDevices.getUserMedia=()=>new Promise(resolve=>{finish=resolve});
+  await assert.rejects(send('START_CAPTURE'),{name:'TimeoutError'});
+  finish(await open());
+  await tick();
+  assert.equal(tracks[0].readyState,'ended');
+  assert.equal(state(),null);
+});

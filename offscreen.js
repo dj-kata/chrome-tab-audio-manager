@@ -31,8 +31,6 @@ async function handleMessage(message) {
       return setOutputDevice(message.tabId, message.outputDeviceId);
     case "GET_SESSION_STATE":
       return getSessionState(message.tabId);
-    case "LIST_OUTPUT_DEVICES":
-      return listOutputDevices();
     case "TAB_CLOSED":
       return stopCapture(message.tabId, "Tab closed.");
     case "TAB_NAVIGATED":
@@ -63,10 +61,23 @@ function usable(s) {
 
 async function startCapture(tabId, streamId, settings = {}) {
   if (sessions.has(tabId)) return getSessionState(tabId);
-  const stream = await navigator.mediaDevices.getUserMedia({
+  // Release any stream arriving after the command has timed out.
+  let expired = false;
+  let timer;
+  const opening = navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } },
     video: false
   });
+  opening.then(stream => {
+    if (expired) stream.getTracks().forEach(track => track.stop());
+  }, () => {});
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new DOMException("Capture timed out", "TimeoutError"));
+    }, 8000);
+  });
+  const stream = await Promise.race([opening, timeout]).finally(() => clearTimeout(timer));
   const s = {
     tabId, stream, lifetime: new AbortController(),
     volume: clampNumber(settings.volume, 0, 6, 1),
@@ -150,13 +161,15 @@ function check(s) {
 navigator.mediaDevices.addEventListener("devicechange", () => {
   for (const s of sessions.values()) {
     log(s.tabId, "Device change");
-    recover(s, "devicechange");
+    if (s.recovering) s.deviceChanged = true;
+    else recover(s, "devicechange");
   }
 });
 
 // A timed-out native operation may still finish. Retire that graph before retrying.
 function bounded(s, operation, ms = 2000) {
   const signal = s.lifetime.signal;
+  let clearWait;
   return new Promise((resolve, reject) => {
     const cancel = () => reject(new Error("Stopped"));
     signal.addEventListener("abort", cancel, { once: true });
@@ -164,23 +177,31 @@ function bounded(s, operation, ms = 2000) {
       if (operation) reject(Object.assign(new Error(), { name: "TimeoutError" }));
       else resolve();
     }, ms);
-    s.clearWait = () => {
+    clearWait = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", cancel);
     };
     operation?.then(resolve, reject);
-  }).finally(() => s.clearWait());
+  }).finally(() => clearWait());
 }
 
 async function route(s, id) {
   const ctx = s.audioContext;
   if (id !== DEFAULT_DEVICE_ID) {
-    const devices = await bounded(s, enumerateAudioOutputs());
+    // A hidden document may have limited visibility of devices. If
+    // enumeration stalls, let the native sink selection check permission.
+    const devices = await bounded(s, enumerateAudioOutputs(), 750).catch(() => null);
     if (!live(s) || s.outputDeviceId !== id) return;
-    if (!devices.some(d => d.deviceId === id)) throw new DOMException("Missing", "NotFoundError");
+    if (devices && !devices.some(d => d.deviceId === id)) throw new DOMException("Missing", "NotFoundError");
   }
   if (supportsAudioContextSinkId()) {
-    await bounded(s, ctx.setSinkId(id === DEFAULT_DEVICE_ID ? "" : id));
+    s.switching = true;
+    try {
+      await bounded(s, ctx.setSinkId(id === DEFAULT_DEVICE_ID ? "" : id));
+    } finally {
+      s.switching = false;
+    }
+    if (!live(s) || ctx !== s.audioContext) return;
   } else if (id !== DEFAULT_DEVICE_ID) {
     throw new Error("Routing unsupported");
   }
@@ -195,7 +216,9 @@ async function recover(s, reason) {
   notify(s.tabId);
   log(s.tabId, "Recover: " + reason);
   let attempt = 0;
+  let rechecked = false;
   while (live(s)) {
+    s.deviceChanged = false;
     const requested = s.outputDeviceId;
     try {
       if (!usable(s)) return stopCapture(s.tabId, "Reconnect: stream ended");
@@ -211,7 +234,13 @@ async function recover(s, reason) {
       const fallback = attempt === 3 && requested !== DEFAULT_DEVICE_ID;
       await route(s, fallback ? DEFAULT_DEVICE_ID : requested);
       if (!live(s)) return;
-      if (requested !== s.outputDeviceId) {
+      if (requested !== s.outputDeviceId || ctx !== s.audioContext) {
+        attempt = 0;
+        continue;
+      }
+      if (!usable(s)) return stopCapture(s.tabId, "Reconnect: stream ended");
+      if (s.deviceChanged && !rechecked) {
+        rechecked = true;
         attempt = 0;
         continue;
       }
@@ -240,6 +269,9 @@ async function recover(s, reason) {
 
 function setOutputDevice(tabId, id) {
   const s = requireSession(tabId);
+  // A pending setSinkId cannot be cancelled. Disconnect before it can
+  // steer audible output to an obsolete selection.
+  if (s.switching && s.outputDeviceId !== normalizeDeviceId(id)) disposeGraph(s);
   s.outputDeviceId = normalizeDeviceId(id);
   recover(s, "selection");
   return getSessionState(tabId);
@@ -282,14 +314,6 @@ function getSessionState(tabId) {
     ok: true,
     active: true,
     state: serializeSession(session),
-    support: getOutputSupport()
-  };
-}
-
-async function listOutputDevices() {
-  return {
-    ok: true,
-    devices: await enumerateAudioOutputs(),
     support: getOutputSupport()
   };
 }
@@ -369,7 +393,6 @@ function serializeSession(session) {
     recovering: session.recovering,
     muted: session.stream.getAudioTracks().some(t => t.muted),
     appliedOutputDeviceId: session.applied
-
   };
 }
 

@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
 let creatingOffscreenDocument;
 let closing;
 let starting = 0;
+let startGeneration = 0;
 const queues = new Map();
 
 // Serialize settings and capture commands per tab, never the recovery loop.
@@ -25,8 +26,9 @@ function enqueue(id, task) {
 
 async function closeIfIdle() {
   if (starting || closing) return;
+  const generation = startGeneration;
   const result = await sendToOffscreen({type: "IS_IDLE"}, {create: false});
-  if (result?.idle && !starting && !closing) {
+  if (result?.idle && generation === startGeneration && !starting && !closing) {
     closing = chrome.offscreen.closeDocument().finally(() => { closing = undefined; });
     await closing;
   }
@@ -69,8 +71,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   enqueue(tabId, async () => {
-    await removeStoredTabSettings(tabId);
-    await sendToOffscreen({ type: "TAB_CLOSED", tabId }, { create: false });
+    await Promise.all([
+      removeStoredTabSettings(tabId),
+      sendToOffscreen({ type: "TAB_CLOSED", tabId }, { create: false })
+    ]);
   }).catch(error => console.debug("Tab cleanup failed", error.name));
 });
 
@@ -89,6 +93,7 @@ async function handleRuntimeMessage(message) {
 
   switch (message.type) {
     case "START_CAPTURE":
+      startGeneration++;
       starting++;
       try {
         if (closing) await closing;
@@ -114,8 +119,6 @@ async function handleRuntimeMessage(message) {
       );
     case "GET_SESSION_STATE":
       return getSessionState(message.tabId);
-    case "LIST_OUTPUT_DEVICES":
-      return sendToOffscreen({ type: "LIST_OUTPUT_DEVICES" }, { create: false });
     default:
       throw new Error(`Unknown message type: ${message.type}`);
   }
@@ -138,7 +141,7 @@ async function startCapture(tabId) {
   });
 
   if (response.ok && response.state) {
-    await setStoredTabSettings(tab.id, response.state || settings);
+    await setStoredTabSettings(tab.id, response.state);
   }
 
   return response;

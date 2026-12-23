@@ -44,3 +44,22 @@ test('resync from live offscreen after worker restart, require fresh ID after lo
   await send('STOP_CAPTURE');
   assert.equal((await send('GET_SESSION_STATE')).reconnect,false);
 });
+
+test('a stale idle response cannot close a newly started tab',async()=>{
+  const event={addListener(){}};
+  let finish, closed=false;
+  const box=vm.createContext({chrome:{
+    tabs:{onRemoved:event,onUpdated:event},tabCapture:{onStatusChanged:event},
+    runtime:{getURL:x=>x,onInstalled:event,onMessage:event},
+    offscreen:{closeDocument:async()=>{closed=true}}
+  }});
+  vm.runInContext(fs.readFileSync('service-worker.js','utf8'),box);
+  box.sendToOffscreen=()=>new Promise(resolve=>{finish=resolve});
+  const idle=box.closeIfIdle();
+  box.startCapture=async()=>({ok:true});
+  box.sendToOffscreen=async()=>({idle:false});
+  await box.handleRuntimeMessage({type:'START_CAPTURE',tabId:7});
+  finish({idle:true});
+  await idle;
+  assert.equal(closed,false);
+});
