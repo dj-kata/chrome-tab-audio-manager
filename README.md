@@ -21,25 +21,24 @@ Tab Audio Router is a Chrome Manifest V3 extension that captures the current tab
 1. Open a tab that is playing audio.
 2. Open the extension popup.
 3. Click **Enable audio processing**.
-4. Adjust **Volume** from 0% to 600%.
-5. Adjust **Pan** from left to right. Enable **Limiter** to reduce clipping when boosting above 100%.
-6. Choose an output device from **Output**, or click **Add / Select audio device** if Chrome needs explicit permission for a non-default device.
-7. Click **Stop processing** to return the tab to normal Chrome playback.
+4. Choose **Output**. If needed, click **Add / Select audio device**. After using the permission page, return to the original tab and reopen the popup.
+5. Set **Volume** (0–600%), then **Pan** and **Limiter**. Turn down system volume before boosting. The limiter can reduce clipping but cannot guarantee safe listening levels.
+6. Click **Stop processing** to return the tab to normal Chrome playback.
 
 Multiple tabs can be processed at the same time. Each tab has an independent in-session audio session.
 
 ## Permissions
 
-- `activeTab`: reads and starts processing the tab the user is currently operating from the popup.
+- `activeTab`: allows targeting the invoked tab and reading its title and URL scheme.
 - `tabCapture`: captures audio from the selected tab after the user clicks the enable button.
 - `offscreen`: creates an offscreen document where Web Audio can run outside the Manifest V3 service worker.
-- `storage`: stores the current tab's volume, pan, limiter, and selected output device while the tab exists.
+- `storage`: keeps per-tab settings, processing intent and detected devices in session memory. On upgrade, removes old disk-backed preferences.
 
 The extension does not request host permissions such as `<all_urls>` and does not send user data anywhere.
 
 ## Output Device Permission
 
-Chrome may require the user to explicitly approve non-default audio output devices. The popup uses `navigator.mediaDevices.selectAudioOutput()` when available. If that API is unavailable, the **Add / Select audio device** button opens `device-permission.html` in a normal extension tab. That page requests temporary microphone access with `navigator.mediaDevices.getUserMedia({ audio: true })`, immediately stops the stream, stores the exposed output devices, and lets the popup use them after it is reopened. The offscreen audio session applies the selected device with `AudioContext.setSinkId()`.
+Chrome may require the user to explicitly approve non-default audio output devices. The popup uses `navigator.mediaDevices.selectAudioOutput()` when available. If that API is unavailable, the **Add / Select audio device** button opens `device-permission.html` in a normal extension tab. Only after you click **Allow microphone for device detection**, that page requests temporary microphone access with `navigator.mediaDevices.getUserMedia({ audio: true })`, lists outputs, stops all tracks even on enumeration failure, stores output IDs and names for this browser session, and lets the popup use them after it is reopened. The offscreen audio session applies the selected device with `AudioContext.setSinkId()`.
 
 If `AudioContext.setSinkId()` or audio output selection is unavailable in the current Chrome build, the extension keeps volume and pan processing enabled and disables only output device routing.
 
@@ -49,34 +48,21 @@ If `AudioContext.setSinkId()` or audio output selection is unavailable in the cu
 - `offscreen.html` / `offscreen.js`: turns tab stream IDs into `MediaStream` objects, owns per-tab `AudioSession` objects, and connects `MediaStreamAudioSourceNode -> GainNode -> StereoPannerNode -> optional DynamicsCompressorNode limiter -> AudioContext.destination`.
 - `popup.html` / `popup.css` / `popup.js`: displays the current tab controls, lists output devices when possible, and reports user-facing errors.
 
-## Known Limitations
+## Interruptions and troubleshooting
 
-- Chrome internal pages such as `chrome://` pages cannot be captured.
-- Device labels may be blank until Chrome grants media device permission.
-- A selected output device can disappear. In that case the extension falls back to System Default.
-- Navigation within a captured tab is allowed to continue when Chrome keeps the captured stream alive. If the stream ends, the session is cleaned up.
-- `tabId` settings are stored only for the lifetime of that tab and should not be treated as stable after Chrome restarts.
+- Internal pages such as chrome:// cannot be captured. Start from a regular tab via the toolbar. The extension never reloads a page or starts paused media.
+- The offscreen document uses USER_MEDIA for the tab stream. AUDIO_PLAYBACK has a documented 30-second silence limit. The worker can sleep and queries the document on demand. After the last session the worker checks for idle and closes the document.
+- Context, track, capture and device events trigger checks even with the popup closed. A suspended context can resume. A failed or closed graph can be rebuilt using the same live stream. A muted track is reported, not treated as an ended capture. Silence alone triggers nothing.
+- **Check your default speakers first.** If a selected device disappears, the extension retries with delays of 0.4, 1.2 and 2.4 seconds before the final attempt on System Default. Native calls can add delay. The dropdown retains your preference while the warning identifies fallback. A device change can restore the same ID. Select again if IDs or permissions change. Refusing microphone access still allows default playback.
+- When capture ends, the offscreen document disappears or recovery fails, reopen the popup and click **Reconnect audio** for a fresh stream with your tab settings. Stop retains settings but clears reconnection intent. Closing the tab clears its settings. Browser restart or extension reload clears session data.
+- If the video clock stops, check the player first. If it advances silently, check mute, gain, Windows mixer and actual output. A running audio clock cannot guarantee audible hardware output. Try Stop and Enable again. Stopping capture can restore normal Chrome volume and output immediately.
 
-## Development And Debugging
+## Development and release
 
-- Load the repository with **Load unpacked** and inspect errors from `chrome://extensions`.
-- Click **service worker** on the extension card to inspect background logs.
-- Inspect the extension popup by right-clicking the popup and choosing **Inspect**.
-- Test with two separate audio-playing tabs to verify independent volume, pan, and output settings.
+From the repository root, run `node --test` with recent Node.js (tested on 24) and Python 3 available as `python`. Tests simulate browser APIs. Run `python scripts/package.py` in PowerShell or Linux to build and verify `dist/tab-audio-router-1.0.0.zip`. Extract it and load that directory as unpacked for release testing.
 
-## Manual Verification Checklist
+[Privacy / プライバシー](PRIVACY.md) · [Windows tests and local logs](docs/manual-test.md) · [Store listing](docs/chrome-web-store.md) · [Release checklist](docs/release-checklist.md)
 
-1. The extension loads unpacked without Manifest V3 errors.
-2. A normal audio-playing tab can be enabled from the popup.
-3. Audio remains audible after enabling processing.
-4. Volume 0% is silent.
-5. Volume 100% is approximately original volume. Volume can be raised up to 600%.
-6. Left pan removes the right side.
-7. Right pan removes the left side.
-8. Center pan returns normal stereo.
-9. Limiter can be toggled and reduces clipping during high gain playback.
-10. Output devices can be selected when supported by Chrome.
-11. Two tabs can be captured at the same time with different volume and pan settings.
-12. Stop processing closes the stream and audio context.
-13. Closing a captured tab cleans up its session.
-14. Errors are shown in the popup instead of only in the console.
+### API references
+
+[Tab capture and Chrome 116 stream IDs](https://developer.chrome.com/docs/extensions/reference/api/tabCapture) · [Offscreen lifetime](https://developer.chrome.com/docs/extensions/reference/api/offscreen) · [Session storage](https://developer.chrome.com/docs/extensions/reference/api/storage) · [Web Audio output and microphone permission](https://developer.chrome.com/blog/audiocontext-setsinkid) · [Output picker and transient activation](https://www.w3.org/TR/audio-output/)

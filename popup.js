@@ -18,7 +18,7 @@ const DEFAULT_DEVICE = { deviceId: "default", label: "System Default" };
 let currentTab;
 let active = false;
 let support = {
-  setSinkId: false,
+  setSinkId: "setSinkId" in AudioContext.prototype,
   selectAudioOutput: Boolean(navigator.mediaDevices?.selectAudioOutput),
   enumerateDevices: Boolean(navigator.mediaDevices?.enumerateDevices)
 };
@@ -35,20 +35,50 @@ ui.limiterToggle.addEventListener("change", onLimiterChange);
 ui.outputSelect.addEventListener("change", onOutputChange);
 ui.selectOutputButton.addEventListener("click", selectAudioOutput);
 
+let revision = 0;
+let reconnect = false;
+
+chrome.runtime.onMessage.addListener(message => {
+  if (message?.type === "SESSION_CHANGED" && message.tabId === currentTab?.id) {
+    syncState(false).catch(() => showStatus("Reopen the popup to check audio.", "error"));
+  }
+});
+
+async function syncState(restore) {
+  const request = ++revision;
+  const response = await sendMessage({ type: "GET_SESSION_STATE", tabId: currentTab.id });
+  if (request !== revision) return;
+  if (!response.ok) throw new Error(response.error);
+  mergeSupport(response.support);
+  active = Boolean(response.active);
+  reconnect = response.reconnect;
+  if (restore || !active) applySettings(response.settings || {});
+  renderState();
+  const state = response.state;
+  if (reconnect) showStatus("Audio processing was interrupted.", "error");
+  else if (!active) showStatus("Audio processing is off.");
+  else if (state.recovering) showStatus("Checking audio output…");
+  else if (state.outputDeviceId !== state.appliedOutputDeviceId) {
+    const reason = {
+      NotAllowedError: "Output access denied. Check device permissions.",
+      NotFoundError: "Output not found. Select the device again.",
+      TimeoutError: "Audio recovery timed out.",
+      AbortError: "Chrome could not switch outputs."
+    }[state.outputError] || "Selected output unavailable.";
+    showStatus(reason + " Using System Default.", "error");
+  } else if (state.muted) showStatus("Capture is temporarily muted.", "error");
+  else showStatus("Audio processing is enabled.");
+}
+
 async function init() {
   setBusy(true);
   try {
     currentTab = await getCurrentTab();
-    ui.tabTitle.textContent = currentTab?.title || currentTab?.url || "Current tab";
-    await refreshDevices();
-    const response = await sendMessage({ type: "GET_SESSION_STATE", tabId: currentTab.id });
-    mergeSupport(response.support);
-    active = Boolean(response.active);
-    applySettings(response.settings || response.state || {});
-    renderState();
+    ui.tabTitle.textContent = currentTab.title || "Current tab";
+    await syncState(true);
+    refreshDevices().catch(error => console.debug("Device refresh failed", error.name));
   } catch (error) {
     showStatus(normalizeError(error), "error");
-    renderState();
   } finally {
     setBusy(false);
   }
@@ -56,22 +86,12 @@ async function init() {
 
 async function enableProcessing() {
   setBusy(true);
-  showStatus("Starting audio processing...", "ok");
+  showStatus("Starting audio processing...");
   try {
     const response = await sendMessage({ type: "START_CAPTURE", tabId: currentTab.id });
-    if (!response.ok) {
-      throw new Error(response.error || "Could not start capture.");
-    }
-    active = true;
-    mergeSupport(response.support);
-    applySettings(response.state || {});
-    await refreshDevices();
-    renderState();
-    showStatus("Audio processing is enabled.", "ok");
-    showOutputWarning(response.output);
+    if (!response.ok) throw new Error(response.error);
+    await syncState(true);
   } catch (error) {
-    active = false;
-    renderState();
     showStatus(normalizeError(error), "error");
   } finally {
     setBusy(false);
@@ -85,7 +105,8 @@ async function stopProcessing() {
     if (!response.ok) {
       throw new Error(response.error || "Could not stop processing.");
     }
-    active = false;
+    ++revision;
+    active = reconnect = false;
     renderState();
     showStatus("Audio processing stopped.", "ok");
   } catch (error) {
@@ -152,13 +173,10 @@ async function onOutputChange() {
       outputDeviceId
     });
     if (!response.ok) {
-      applySettings(response.state || { outputDeviceId: "default" });
-      renderDeviceOptions();
-      showStatus(response.error || "Could not change output device.", "error");
+      await syncState(true);
       return;
     }
-    applySettings(response.state || { outputDeviceId });
-    renderDeviceOptions();
+    await syncState(false);
   } catch (error) {
     showStatus(normalizeError(error), "error");
   }
@@ -205,18 +223,6 @@ async function refreshDevices() {
     upsertDevice(device);
   }
 
-  try {
-    const response = await sendMessage({ type: "LIST_OUTPUT_DEVICES" });
-    if (response.ok) {
-      mergeSupport(response.support);
-      for (const device of response.devices || []) {
-        upsertDevice(device);
-      }
-    }
-  } catch (error) {
-    console.debug("Offscreen device listing unavailable", error);
-  }
-
   renderDeviceOptions(ui.outputSelect.value || "default");
 }
 
@@ -237,7 +243,7 @@ async function listDevicesInPopup() {
         }))
     ];
   } catch (error) {
-    console.debug("Popup device enumeration failed", error);
+    console.debug("Popup device enumeration failed", error.name);
     return [DEFAULT_DEVICE];
   }
 }
@@ -260,8 +266,10 @@ function applySettings(settings) {
 }
 
 function renderState() {
-  ui.enableButton.disabled = active;
-  ui.stopButton.disabled = !active;
+  const busy = document.body.classList.contains("is-busy");
+  ui.enableButton.textContent = reconnect ? "Reconnect audio" : "Enable audio processing";
+  ui.enableButton.disabled = busy || active || !currentTab;
+  ui.stopButton.disabled = busy || !active;
   ui.volumeRange.disabled = !active;
   ui.panRange.disabled = !active;
   ui.limiterToggle.disabled = !active;
@@ -273,7 +281,7 @@ function renderState() {
   } else if (!navigator.mediaDevices?.enumerateDevices) {
     ui.outputHelp.textContent = "This Chrome build cannot list audio output devices here.";
   } else if (!support.selectAudioOutput) {
-    ui.outputHelp.textContent = "Click Add/Select to open the device permission page.";
+    ui.outputHelp.textContent = "Optional mic access may reveal more outputs.";
   } else {
     ui.outputHelp.textContent = "";
   }
@@ -300,12 +308,6 @@ function renderDeviceOptions(selectedDeviceId = ui.outputSelect.value || "defaul
   }
 }
 
-function showOutputWarning(outputResult) {
-  if (outputResult && outputResult.ok === false) {
-    showStatus(outputResult.error || "Output device changed to System Default.", "error");
-  }
-}
-
 function showStatus(message, kind = "ok") {
   ui.status.textContent = message || "";
   ui.status.classList.toggle("is-visible", Boolean(message));
@@ -315,7 +317,8 @@ function showStatus(message, kind = "ok") {
 
 function setBusy(isBusy) {
   document.body.classList.toggle("is-busy", isBusy);
-  ui.enableButton.textContent = isBusy && !active ? "Working..." : "Enable audio processing";
+  renderState();
+  if (isBusy) ui.enableButton.disabled = ui.stopButton.disabled = true;
 }
 
 function upsertDevice(device) {
@@ -340,10 +343,10 @@ function mergeSupport(nextSupport = {}) {
 
 async function loadStoredOutputDevices() {
   try {
-    const values = await chrome.storage.local.get("knownOutputDevices");
+    const values = await chrome.storage.session.get("knownOutputDevices");
     return Array.isArray(values.knownOutputDevices) ? values.knownOutputDevices : [];
   } catch (error) {
-    console.debug("Unable to load stored output devices", error);
+    console.debug("Unable to load stored output devices", error.name);
     return [];
   }
 }
