@@ -11,14 +11,21 @@ async function grantAudioDeviceAccess() {
     return;
   }
 
-  let stream;
+
   grantButton.disabled = true;
   showStatus("Requesting audio device access...", "ok");
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    const outputs = await enumerateAudioOutputs();
-    await chrome.storage.local.set({ knownOutputDevices: outputs });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    let outputs;
+    try {
+      outputs = await enumerateAudioOutputs();
+    } finally {
+      for (const track of stream.getTracks()) {
+        try { track.stop(); } catch (error) { console.warn("Track stop failed", error.name); }
+      }
+    }
+    await chrome.storage.session.set({ knownOutputDevices: outputs });
     renderDevices(outputs);
 
     if (outputs.length <= 1) {
@@ -28,17 +35,14 @@ async function grantAudioDeviceAccess() {
 
     showStatus("Audio devices saved. Return to the Tab Audio Router popup and choose an output.", "ok");
   } catch (error) {
-    showStatus("Audio device access was not granted: " + normalizeError(error), "error");
+    showStatus("Device detection failed. System Default is still available. " + error.name, "error");
   } finally {
-    if (stream) {
-      stream.getTracks().forEach((track) => track.stop());
-    }
     grantButton.disabled = false;
   }
 }
 
 async function refreshDeviceList() {
-  const values = await chrome.storage.local.get("knownOutputDevices");
+  const values = await chrome.storage.session.get("knownOutputDevices");
   if (Array.isArray(values.knownOutputDevices)) {
     renderDevices(values.knownOutputDevices);
   }
@@ -79,11 +83,4 @@ function renderDevices(devices) {
 function showStatus(message, kind) {
   statusElement.textContent = message;
   statusElement.className = `status ${kind}`;
-}
-
-function normalizeError(error) {
-  if (!error) {
-    return "Unknown error.";
-  }
-  return error.message || String(error);
 }

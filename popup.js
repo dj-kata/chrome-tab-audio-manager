@@ -226,7 +226,7 @@ async function refreshDevices() {
       }
     }
   } catch (error) {
-    console.debug("Offscreen device listing unavailable", error);
+    console.debug("Offscreen device listing unavailable", error.name);
   }
 
   renderDeviceOptions(ui.outputSelect.value || "default");
@@ -249,7 +249,7 @@ async function listDevicesInPopup() {
         }))
     ];
   } catch (error) {
-    console.debug("Popup device enumeration failed", error);
+    console.debug("Popup device enumeration failed", error.name);
     return [DEFAULT_DEVICE];
   }
 }
@@ -349,10 +349,10 @@ function mergeSupport(nextSupport = {}) {
 
 async function loadStoredOutputDevices() {
   try {
-    const values = await chrome.storage.local.get("knownOutputDevices");
+    const values = await chrome.storage.session.get("knownOutputDevices");
     return Array.isArray(values.knownOutputDevices) ? values.knownOutputDevices : [];
   } catch (error) {
-    console.debug("Unable to load stored output devices", error);
+    console.debug("Unable to load stored output devices", error.name);
     return [];
   }
 }

@@ -11,11 +11,13 @@
       <section class="panel">
         <h1>Audio Device Access</h1>
         <p>
-          Vivaldi may not show audio permission prompts from an extension popup.
-          Use this page to grant temporary microphone access so the extension can list output devices.
+          Chrome may need temporary microphone access to list more audio outputs.
+          Microphone audio is never recorded, analyzed or sent anywhere. Capture stops immediately after detection.
+          Output names and IDs stay in this browser session. Chrome may remember permission.
+          You can close this page and use System Default without microphone access.
         </p>
 
-        <button id="grantButton" type="button">Grant audio device access</button>
+        <button id="grantButton" type="button">Allow microphone for device detection</button>
         <p id="status" class="status" role="status" aria-live="polite"></p>
 
         <section>
