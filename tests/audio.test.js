@@ -33,7 +33,8 @@ function setup() {
     async resume(){this.state='running'}
     async close(){this.state='closed'}
     async setSinkId(id){
-      if(id && (!mediaDevices.ids.includes(id) || mediaDevices.denied)) throw new DOMException('private','NotAllowedError');
+      if(id && !mediaDevices.ids.includes(id)) throw new DOMException('private','NotFoundError');
+      if(id && mediaDevices.denied) throw new DOMException('private','NotAllowedError');
       this.sinkId=id;
     }
   }
@@ -114,11 +115,13 @@ for (const reason of ['missing','denied']) {
     mediaDevices.dispatchEvent(new Event('devicechange'));
     await tick(100);
     assert.equal(state().appliedOutputDeviceId,'default');
+    assert.equal(state().outputError,reason==='missing'?'NotFoundError':'NotAllowedError');
     assert.equal(state().outputDeviceId,'usb');
     mediaDevices.ids=['usb'];
     mediaDevices.denied=false;
     mediaDevices.dispatchEvent(new Event('devicechange'));
     await tick();
+    assert.equal(state().outputError,null);
     assert.equal(state().appliedOutputDeviceId,'usb');
   });
 }
@@ -173,4 +176,27 @@ test('a timed out capture releases the late stream',async()=>{
   await tick();
   assert.equal(tracks[0].readyState,'ended');
   assert.equal(state(),null);
+});
+
+test('a partial offscreen list must not veto a working popup selection', async () => {
+  const {mediaDevices, send, state, contexts} = await started();
+  mediaDevices.enumerateDevices = async () => [];
+  await send('SET_OUTPUT_DEVICE', 1, {outputDeviceId:'bt'});
+  await tick(100);
+  assert.equal(contexts[0].sinkId, 'bt');
+  assert.equal(state().appliedOutputDeviceId, 'bt');
+});
+
+test('resume the context if switching the sink suspends it', async () => {
+  const {send, state, contexts} = await started();
+  const ctx = contexts[0];
+  ctx.setSinkId = async id => {
+    ctx.sinkId = id;
+    ctx.state = 'suspended';
+  };
+  await send('SET_OUTPUT_DEVICE', 1, {outputDeviceId:'bt'});
+  await tick(100);
+  assert.equal(ctx.state, 'running');
+  assert.equal(contexts.length, 1);
+  assert.equal(state().appliedOutputDeviceId, 'bt');
 });

@@ -59,7 +59,13 @@ async function syncState(restore) {
   else if (!active) showStatus("Audio processing is off.");
   else if (state.recovering) showStatus("Checking audio output…");
   else if (state.outputDeviceId !== state.appliedOutputDeviceId) {
-    showStatus("Selected output unavailable. Using System Default.", "error");
+    const reason = {
+      NotAllowedError: "Output access denied. Check device permissions.",
+      NotFoundError: "Output not found. Select the device again.",
+      TimeoutError: "Audio recovery timed out.",
+      AbortError: "Chrome could not switch outputs."
+    }[state.outputError] || "Selected output unavailable.";
+    showStatus(reason + " Using System Default.", "error");
   } else if (state.muted) showStatus("Capture is temporarily muted.", "error");
   else showStatus("Audio processing is enabled.");
 }

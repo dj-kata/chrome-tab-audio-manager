@@ -185,25 +185,38 @@ function bounded(s, operation, ms = 2000) {
   }).finally(() => clearWait());
 }
 
-async function route(s, id) {
+async function route(s, id, retry) {
   const ctx = s.audioContext;
-  if (id !== DEFAULT_DEVICE_ID) {
-    // A hidden document may have limited visibility of devices. If
-    // enumeration stalls, let the native sink selection check permission.
-    const devices = await bounded(s, enumerateAudioOutputs(), 750).catch(() => null);
+  // The popup and the offscreen document can see different device lists.
+  // Only setSinkId can determine if Chrome will accept this selection.
+  if (retry && id !== DEFAULT_DEVICE_ID && navigator.mediaDevices.enumerateDevices) {
+    try {
+      const devices = await bounded(s, navigator.mediaDevices.enumerateDevices(), 750);
+      if (!devices.some(d => d.kind === "audiooutput" && d.deviceId === id)) {
+        log(s.tabId, "Output not listed offscreen; retrying setSinkId");
+      }
+    } catch (error) {
+      log(s.tabId, "Output enumeration failed", error);
+    }
     if (!live(s) || s.outputDeviceId !== id) return;
-    if (devices && !devices.some(d => d.deviceId === id)) throw new DOMException("Missing", "NotFoundError");
   }
   if (supportsAudioContextSinkId()) {
     s.switching = true;
     try {
       await bounded(s, ctx.setSinkId(id === DEFAULT_DEVICE_ID ? "" : id));
+    } catch (error) {
+      if (live(s) && ctx === s.audioContext) log(s.tabId, "setSinkId failed", error);
+      throw error;
     } finally {
       s.switching = false;
     }
     if (!live(s) || ctx !== s.audioContext) return;
   } else if (id !== DEFAULT_DEVICE_ID) {
     throw new Error("Routing unsupported");
+  }
+  if (ctx.state === "suspended" || ctx.state === "interrupted") {
+    await bounded(s, ctx.resume());
+    if (!live(s) || ctx !== s.audioContext) return;
   }
   if (ctx.state !== "running") throw new Error("Context stopped");
   if (ctx.sinkId !== undefined && normalizeDeviceId(ctx.sinkId) !== id) throw new Error("Sink mismatch");
@@ -232,7 +245,7 @@ async function recover(s, reason) {
       if (ctx.state !== "running") throw new Error("Resume incomplete");
       if (requested !== s.outputDeviceId) { attempt = 0; continue; }
       const fallback = attempt === 3 && requested !== DEFAULT_DEVICE_ID;
-      await route(s, fallback ? DEFAULT_DEVICE_ID : requested);
+      await route(s, fallback ? DEFAULT_DEVICE_ID : requested, attempt > 0);
       if (!live(s)) return;
       if (requested !== s.outputDeviceId || ctx !== s.audioContext) {
         attempt = 0;
@@ -245,6 +258,7 @@ async function recover(s, reason) {
         continue;
       }
       s.gainNode.gain.setTargetAtTime(s.volume, ctx.currentTime, 0.01);
+      if (!fallback) s.outputError = null;
       s.recovering = false;
       log(s.tabId, fallback ? "Fallback to System Default" : "Recovered");
       notify(s.tabId);
@@ -260,6 +274,8 @@ async function recover(s, reason) {
         attempt = 0;
         continue;
       }
+      s.outputError = ["NotAllowedError", "NotFoundError", "TimeoutError", "AbortError"]
+        .includes(error.name) ? error.name : "Error";
       if (attempt === 3) return stopCapture(s.tabId, "Reconnect: recovery exhausted");
       await bounded(s, null, [400, 1200, 2400][attempt++]).catch(() => {});
       if (requested !== s.outputDeviceId) attempt = 0;
@@ -318,37 +334,6 @@ function getSessionState(tabId) {
   };
 }
 
-async function enumerateAudioOutputs() {
-  const devices = [{ deviceId: DEFAULT_DEVICE_ID, label: "System Default" }];
-
-  if (!navigator.mediaDevices?.enumerateDevices) {
-    return devices;
-  }
-
-  try {
-    const mediaDevices = await navigator.mediaDevices.enumerateDevices();
-    const outputs = mediaDevices
-      .filter((device) => device.kind === "audiooutput")
-      .filter((device) => device.deviceId && device.deviceId !== DEFAULT_DEVICE_ID)
-      .map((device) => ({
-        deviceId: device.deviceId,
-        label: device.label || "Audio output device"
-      }));
-
-    const seen = new Set(devices.map((device) => device.deviceId));
-    for (const device of outputs) {
-      if (!seen.has(device.deviceId)) {
-        devices.push(device);
-        seen.add(device.deviceId);
-      }
-    }
-  } catch (error) {
-    log("-", "Enumeration failed", error);
-  }
-
-  return devices;
-}
-
 function connectAudioGraph(session) {
   try {
     session.panNode.disconnect();
@@ -392,6 +377,7 @@ function serializeSession(session) {
     audioContextState: session.audioContext?.state,
     recovering: session.recovering,
     muted: session.stream.getAudioTracks().some(t => t.muted),
+    outputError: session.outputError,
     appliedOutputDeviceId: session.applied
   };
 }
