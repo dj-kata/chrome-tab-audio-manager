@@ -21,19 +21,20 @@
       </div>
 
       <section class="control-group">
+        <label for="outputSelect">Output</label>
+        <select id="outputSelect" disabled>
+          <option value="default">System Default</option>
+        </select>
+        <button id="selectOutputButton" type="button" disabled>Add / Select audio device</button>
+        <p id="outputHelp" class="help"></p>
+      </section>
+
+      <section class="control-group">
         <div class="label-row">
           <label for="volumeRange">Volume</label>
           <output id="volumeValue" for="volumeRange">100%</output>
         </div>
         <input id="volumeRange" type="range" min="0" max="600" step="1" value="100" disabled>
-      </section>
-
-      <section class="control-group compact-control">
-        <label class="check-row">
-          <input id="limiterToggle" type="checkbox" disabled>
-          <span>Limiter</span>
-        </label>
-        <p class="help">Reduces clipping when volume is boosted above 100%.</p>
       </section>
 
       <section class="control-group">
@@ -48,13 +49,12 @@
         </div>
       </section>
 
-      <section class="control-group">
-        <label for="outputSelect">Output</label>
-        <select id="outputSelect" disabled>
-          <option value="default">System Default</option>
-        </select>
-        <button id="selectOutputButton" type="button" disabled>Add / Select audio device</button>
-        <p id="outputHelp" class="help"></p>
+      <section class="control-group compact-control">
+        <label class="check-row">
+          <input id="limiterToggle" type="checkbox" disabled>
+          <span>Limiter</span>
+        </label>
+        <p class="help">Reduces clipping above 100%.</p>
       </section>
     </main>
     <script src="popup.js"></script>
